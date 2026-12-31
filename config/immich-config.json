@@ -76,7 +76,7 @@
   "integrityChecks": {
     "checksumFiles": {
       "cronExpression": "0 03 * * *",
-      "enabled": false,
+      "enabled": true,
       "percentageLimit": 1,
       "timeLimit": 3600000
     },

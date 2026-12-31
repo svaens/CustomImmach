@@ -29,13 +29,17 @@ UP_HELP=$(docker compose up --help) || fail 'Could not inspect Docker Compose ca
 grep -q -- '--wait-timeout' <<<"$UP_HELP" ||
   fail 'Docker Compose is too old for the health-checked restart used by this script.'
 
-# This repository uses the moving major-version tag. A pinned tag would pull
-# the same version again, so reject it before taking the application offline.
-IMAGES=$(docker compose config --images) || fail 'Could not inspect Compose images.'
-grep -Fxq 'ghcr.io/immich-app/immich-server:v3' <<<"$IMAGES" ||
-  fail 'Immich server image is not tagged :v3; update IMMICH_VERSION before running this script.'
-grep -Fxq 'ghcr.io/immich-app/immich-machine-learning:v3' <<<"$IMAGES" ||
-  fail 'Machine learning image is not tagged :v3; update IMMICH_VERSION before running this script.'
+# Never recreate a pre-migration database with the regular PG19 image.
+major=$(docker compose exec -T database sh -c \
+  'psql -XAt -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SHOW server_version_num"') ||
+  fail 'Start the existing database before running this script.'
+[[ "$major" =~ ^19[0-9]{4}$ ]] ||
+  fail 'Complete the one-time PostgreSQL 19 migration in README.md first.'
+IMAGES=$(docker compose config --images)
+for service in immich-server immich-machine-learning; do
+  grep -Eq "^ghcr[.]io/immich-app/${service}:v4([.][0-9]+[.][0-9]+)?$" <<<"$IMAGES" ||
+    fail "Expected a v4 tag for $service."
+done
 
 umask 077
 mkdir -p -- "$BACKUP_DIR" || fail "Cannot create $BACKUP_DIR"
@@ -45,20 +49,6 @@ flock -n 9 || fail 'Another backup and upgrade is already running.'
 printf 'Stopping Immich services; PostgreSQL will remain available.\n'
 docker compose stop nginx immich-server immich-machine-learning redis ||
   fail 'Could not stop Immich services. No update was attempted.'
-docker compose up -d database ||
-  fail 'Could not start PostgreSQL. No update was attempted.'
-
-ready=0
-for ((attempt = 1; attempt <= 30; attempt++)); do
-  if docker compose exec -T database sh -c \
-    'pg_isready -q --dbname="$POSTGRES_DB" --username="$POSTGRES_USER"'; then
-    ready=1
-    break
-  fi
-  sleep 2
-done
-[[ "$ready" -eq 1 ]] || fail 'PostgreSQL was not ready after 60 seconds. No update was attempted.'
-
 timestamp=$(date +%Y%m%d-%H%M%S)
 backup="$BACKUP_DIR/immich-db-$timestamp-$$.sql.gz"
 PARTIAL_BACKUP=$(mktemp "$BACKUP_DIR/.immich-db-$timestamp-XXXXXX.part") ||
@@ -79,7 +69,7 @@ mv -- "$PARTIAL_BACKUP" "$backup" || fail 'Could not save verified backup. No up
 PARTIAL_BACKUP=""
 printf 'Verified database backup: %s\n' "$backup"
 
-printf 'Pulling Immich v3 images...\n'
+printf 'Pulling Immich v4 images...\n'
 docker compose pull immich-server immich-machine-learning ||
   fail "Image pull failed. Backup is at $backup; Immich services remain stopped."
 

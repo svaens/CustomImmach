@@ -3,5 +3,8 @@ config/importer.env
 config/daemon.env
 data/
 /bak/
-config/nginx/certs/tls.crt
-config/nginx/certs/tls.key
+/backups/
+config/nginx/certs/*
+!config/nginx/certs/README.md
+scripts/ca.crt
+*.bak
